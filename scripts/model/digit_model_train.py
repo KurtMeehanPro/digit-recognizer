@@ -23,16 +23,32 @@ from scripts.model.digit_model_training_options import (
 
 
 def build_model(model_name="lenet", **model_options):
-    """Construct a classifier from explicit saved configuration; preserve LeNet default."""
-    if model_name == "lenet":
-        if model_options:
-            raise ValueError("LeNet does not accept model options")
-        return LeNet()
-    if model_name == "bespoke_upsampling":
-        return BespokeCNN_upsampling(**model_options)
-    if model_name == "bespoke":
-        return BespokeCNN(**model_options)
-    raise ValueError("model_name must be 'lenet', 'bespoke_upsampling', or 'bespoke'")
+    """Create a new digit classifier using the chosen model and settings.
+
+    model_name:
+        Which model to create: "lenet", "bespoke_upsampling", or "bespoke".
+        Defaults to "lenet".
+
+    model_options:
+        Named settings passed to the chosen model, such as activation="tanh".
+        Both bespoke models accept activation; bespoke_upsampling also accepts
+        upsample_mode. LeNet does not accept any model options.
+
+    Returns:
+        A new, untrained PyTorch model ready for training or loading saved weights.
+    """
+    model_constructors = {
+        "lenet": LeNet,
+        "bespoke_upsampling": BespokeCNN_upsampling,
+        "bespoke": BespokeCNN,
+    }
+    if model_name not in model_constructors:
+        raise ValueError("model_name must be 'lenet', 'bespoke_upsampling', or 'bespoke'")
+    if model_name == "lenet" and model_options:
+        raise ValueError("LeNet does not accept model options")
+
+    model = model_constructors[model_name](**model_options)
+    return model
 
 
 def seed_training(seed):
