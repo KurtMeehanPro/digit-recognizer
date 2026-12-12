@@ -10,10 +10,10 @@ import sys
 from pathlib import Path as _Path
 
 if __package__ in (None, ""):
-    sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(_Path(__file__).resolve().parents[3]))
 
 from scripts.dataset.digit_dataset_config import PROJECT_ROOT
-from utilities.digit_run_artifacts import load_run, iter_validation_paths
+from scripts.model.digit_model_runs import load_run, iter_validation_paths
 
 
 def compare_training_runs(first_path, second_path):

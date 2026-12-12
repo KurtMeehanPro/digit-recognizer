@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 
 if __package__ in (None, ''):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 from matplotlib.font_manager import FontProperties, findfont
@@ -75,7 +75,7 @@ def render_card(output):
 
 
 if __name__ == '__main__':
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[3]
     path = root/'docs/evaluations/assets/lenet-architecture.png'
     render_card(path)
     print(path)

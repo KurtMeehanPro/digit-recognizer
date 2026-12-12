@@ -133,15 +133,23 @@ def build_training_optimizer(model, learning_rate, weight_decay=0.0,
 
 
 def train_one_epoch(model, train_loader, loss_function, optimizer, device,
-                    learning_rate_schedule=None, step_offset=0, l2_strength=0.0, objective_metrics=None):
-    """Train on every batch and return total loss and number of correct predictions."""
+                    learning_rate_schedule=None, l2_strength=0.0, objective_metrics=None):
+    """Train on every batch and return total loss and number of correct predictions.
+
+    learning_rate_schedule is an optional iterator shared across epochs.
+    Consume one rate per batch; objective_metrics records the first and last
+    rates used as well as the L2 penalty total when requested.
+    """
     model.train()
     train_loss_sum = 0.0
     train_correct = 0
 
-    for batch_step, (batch_images, batch_labels) in enumerate(train_loader, start=1):
+    for batch_images, batch_labels in train_loader:
         if learning_rate_schedule is not None:
-            rate = learning_rate_schedule(step_offset + batch_step)
+            rate = next(learning_rate_schedule)
+            if objective_metrics is not None:
+                objective_metrics.setdefault("learning_rate_first", rate)
+                objective_metrics["learning_rate_last"] = rate
             for group in optimizer.param_groups:
                 group["lr"] = rate
         batch_images = batch_images.to(device)
@@ -230,12 +238,14 @@ def train_model(model, train_loader, val_loader, loss_function,
     if not math.isfinite(warmup_fraction) or not 0 <= warmup_fraction <= 1:
         raise ValueError("warmup_fraction must be between zero and one")
 
-    linear_warmup_rate(learning_rate, 0, 0)
+    # Validate the rate even when warmup is disabled.
+    next(linear_warmup_rate(learning_rate, 0))
     total_steps = epochs * len(train_loader)
     if total_steps == 0:
         raise ValueError("Training loader must contain at least one batch")
     warmup_steps = math.ceil(warmup_fraction * total_steps)
-    schedule = (lambda step: linear_warmup_rate(learning_rate, step, warmup_steps)) if warmup_steps else None
+    # One generator spans all epochs; logging must not advance it.
+    schedule = linear_warmup_rate(learning_rate, warmup_steps) if warmup_steps else None
 
     device = get_training_device()
     print(f"Training device: {device}", flush=True)
@@ -267,7 +277,7 @@ def train_model(model, train_loader, val_loader, loss_function,
         objective_metrics = {"penalty_sum": 0.0}
         train_loss_sum, train_correct = train_one_epoch(
             model, train_loader, loss_function, optimizer, device,
-            learning_rate_schedule=schedule, step_offset=(epoch - 1) * len(train_loader),
+            learning_rate_schedule=schedule,
             l2_strength=l2_strength, objective_metrics=objective_metrics,
         )
         val_loss_sum, val_correct, epoch_val_logits, epoch_val_labels = validate_one_epoch(
@@ -284,8 +294,8 @@ def train_model(model, train_loader, val_loader, loss_function,
             metrics["train_objective"] = metrics["train_loss"] + metrics["train_l2_penalty"]
 
         if warmup_steps:
-            metrics["learning_rate_first"] = schedule((epoch - 1) * len(train_loader) + 1)
-            metrics["learning_rate_last"] = schedule(epoch * len(train_loader))
+            metrics["learning_rate_first"] = objective_metrics["learning_rate_first"]
+            metrics["learning_rate_last"] = objective_metrics["learning_rate_last"]
             metrics["optimizer_steps_completed"] = epoch * len(train_loader)
         history.append(metrics)
 

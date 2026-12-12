@@ -46,7 +46,7 @@ def render_card(output):
 
 
 if __name__=='__main__':
-    root=Path(__file__).resolve().parents[1]
+    root=Path(__file__).resolve().parents[3]
     path=root/'docs/evaluations/assets/bespoke-224-architecture.png'
     render_card(path)
     print(path)
