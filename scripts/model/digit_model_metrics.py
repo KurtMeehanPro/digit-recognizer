@@ -19,7 +19,6 @@ def build_epoch_metrics(epoch, train_loss_sum, val_loss_sum, train_correct,
     }
 
 
-
 def plot_validation_confusion_matrix(model, val_loader):
     """Return the validation confusion matrix and its figure for digits 0 through 9."""
     device = next(model.parameters()).device
@@ -42,12 +41,35 @@ def plot_validation_confusion_matrix(model, val_loader):
     return matrix, fig
 
 
-def build_per_digit_metrics(matrix):
-    """Summarize a confusion matrix whose rows are actual digits and columns predictions.
+def build_per_class_metrics(matrix):
+    """Return a table showing how well the model predicts each class.
 
-    Count and incorrect predictions refer to actual examples of each digit.
-    Accuracy treats each digit versus all others and includes true negatives.
-    Undefined precision, recall, or F1 values are reported as zero.
+    Confusion matrix:
+        rows: actual classes
+        columns: predictions
+
+    Example layout for digits 0 through 9:
+
+                   Predicted
+               0 1 2 3 4 5 6 7 8 9
+    Actual  0  . . . . . . . . . .
+            1  . . . . . . . . . .
+            2  . . . . . . . . . .
+            3  . . . . . . . . . .
+            4  . . . . . . . . . .
+            5  . . . . . . . . . .
+            6  . . . . . . . . . .
+            7  . . . . . . . . . .
+            8  . . . . . . . . . .
+            9  . . . . . . . . . .
+
+    Each dot represents a count. The diagonal contains correct predictions.
+    For example, matrix[3, 5] counts actual 3s that were predicted as 5s.
+
+    Accuracy treats each example as either "this class" or "another class."
+
+    Scores range from 0 to 1. Any score that would require dividing by zero
+    is returned as 0.
     """
     matrix = np.asarray(matrix)
     count = matrix.sum(axis=1)
@@ -65,7 +87,7 @@ def build_per_digit_metrics(matrix):
         )
 
     return pd.DataFrame({
-        "Digit": np.arange(len(matrix)),
+        "Class": np.arange(len(matrix)),
         "Count": count,
         "Correctly Predicted": correct,
         "Incorrectly Predicted": false_negative,
@@ -73,17 +95,39 @@ def build_per_digit_metrics(matrix):
         "Recall": divide(correct, count),
         "F1": divide(2 * correct, predicted_count + count),
         "Accuracy": divide(correct + true_negative, total),
-    }).set_index("Digit")
+    }).set_index("Class")
 
 
+# image classification function
 def plot_misclassified_digit(model, val_loader, digit=3, columns=8, max_images=None,
                              validation_logits=None):
-    """Display errors for a digit, optionally capped in validation order.
+    """Choose a digit and find its validation images that were predicted incorrectly.
 
-    max_images=None preserves the original complete gallery. A cap limits only
-    displayed images; the reported error count still covers the full loader.
-    validation_logits can reuse aligned saved outputs without model inference;
-    in that case model may be None and the loader must keep validation order.
+    Count all mistakes for that digit, then show up to the requested limit
+    in an image grid. Label each image with the digit the model predicted.
+
+    model:
+        The trained model used to predict digits when validation_logits is None.
+        Can be None when validation_logits is supplied.
+
+    val_loader:
+        Loads validation images and their correct digit labels in batches.
+        When using saved scores, use the same images in the same order.
+
+    digit:
+        The actual digit whose mistakes to display. Defaults to 3.
+
+    columns:
+        The number of images in each row. Defaults to 8.
+
+    max_images:
+        The most images to display. None shows all mistakes for the chosen digit.
+        The printed error count always includes every mistake for that digit.
+
+    validation_logits:
+        Optional saved model scores: one row per validation image, with ten
+        scores for digits 0 through 9. Uses these scores instead of running
+        the model again. Defaults to None.
     """
     if max_images is not None and (not isinstance(max_images, int) or max_images < 1):
         raise ValueError("max_images must be a positive integer or None")
@@ -133,38 +177,45 @@ def plot_misclassified_digit(model, val_loader, digit=3, columns=8, max_images=N
     return fig
 
 
-def aligned_saved_validation(artifact, frame):
-    """Reconstruct upright validation rows; reject any prediction/image mismatch.
-
-    source_row_index is the zero-based train.csv data row (header excluded);
-    csv_line_number adds two. validation_index is the saved prediction position.
-    """
-    import hashlib
-    from sklearn.model_selection import train_test_split
-    from scripts.dataset.digit_dataset_config import PIXEL_COLUMNS
-    digest = hashlib.sha256(frame[["label", *PIXEL_COLUMNS]].to_numpy().tobytes()).hexdigest()
-    if digest != artifact["dataset_sha256"]:
-        raise ValueError("Raw dataset fingerprint differs from saved run")
-    _, indices = train_test_split(np.arange(len(frame)),
-        test_size=artifact["validation_fraction"], random_state=artifact["seed"], stratify=frame["label"].to_numpy())
-    images = torch.tensor(frame.iloc[indices][PIXEL_COLUMNS].to_numpy(), dtype=torch.float32).reshape(-1,1,28,28) / 255.0
-    labels = torch.tensor(frame.iloc[indices]["label"].to_numpy(), dtype=torch.long)
-    fingerprint = hashlib.sha256(images.numpy().tobytes() + labels.numpy().tobytes()).hexdigest()
-    logits = artifact["logits"].detach().cpu()
-    if not torch.equal(labels, artifact["labels"].cpu()) or fingerprint != artifact["validation_sha256"]:
-        raise ValueError("Saved labels/order do not match reconstructed upright validation images")
-    if tuple(logits.shape) != (len(labels), 10) or not torch.isfinite(logits).all():
-        raise ValueError("Invalid saved validation logits")
-    return images, labels, indices
-
-
 def build_error_tables(logits, labels, source_indices):
-    """Saved-logit analysis only. Softmax probability is not calibrated certainty."""
+    """Turn saved prediction scores into tables of results and mistakes.
+
+    Convert the scores to probabilities without running the model again.
+
+    logits:
+        A CPU PyTorch tensor of raw scores, shaped (number of images, 10).
+        Each row contains the scores for digits 0 through 9 for one image.
+
+    labels:
+        A CPU integer PyTorch tensor containing each image's actual digit,
+        in the same order as logits.
+
+    source_indices:
+        The original train.csv data-row positions for these images, in the
+        same order as logits. Positions start at zero and exclude the header.
+
+    Returns:
+        A tuple of six results, in this order:
+        matrix: A 10-by-10 NumPy confusion matrix. Rows are actual digits;
+            columns are predicted digits.
+        per_digit: A pandas table of counts, precision, recall, and F1 by digit.
+        predictions: A pandas table covering every image, including its actual
+            and predicted digits, probabilities, row numbers, and correctness.
+        errors: The incorrectly predicted rows from predictions.
+        pairs: A pandas table counting each actual/predicted mistake pair,
+            sorted from most to least common.
+        confidence_summary: A pandas table grouping predictions by probability
+            range, with counts, mistakes, accuracy, and mean probability.
+
+        In the tables, validation_index is the row position in logits,
+        source_row_index is the original data-row position, and csv_line_number
+        is source_row_index plus two.
+    """
     probabilities = logits.softmax(1)
     confidence, predicted = probabilities.max(1)
     correct = predicted.eq(labels)
     matrix = confusion_matrix(labels.numpy(), predicted.numpy(), labels=list(range(10)))
-    per_digit = build_per_digit_metrics(matrix).rename(columns={"Count":"Support", "Incorrectly Predicted":"Errors"})
+    per_digit = build_per_class_metrics(matrix).rename(columns={"Count":"Support", "Incorrectly Predicted":"Errors"})
     per_digit = per_digit[["Support", "Correctly Predicted", "Errors", "Precision", "Recall", "F1"]]
     top_two = probabilities.topk(2,dim=1).values
     predictions = pd.DataFrame({"validation_index":np.arange(len(labels)), "source_row_index":source_indices,
@@ -187,7 +238,34 @@ def build_error_tables(logits, labels, source_indices):
 
 
 def plot_error_gallery(images, examples, title, columns=4):
-    """Compact deterministic galleries; examples contain unique validation indices."""
+    """Show selected mistakes in an image grid and return the figure.
+
+    Label each image with its actual digit, predicted digit, model probability,
+    and source row. An empty examples table displays "No misclassified examples".
+
+    images:
+        All validation images as a CPU PyTorch tensor with shape
+        (number of images, 1, 28, 28) and pixel values from 0 to 1.
+        The image order must match the validation_index values in examples.
+
+    examples:
+        A pandas table containing the mistakes to show, in display order.
+        Each row needs validation_index, true_digit, predicted_digit,
+        confidence, and source_row_index. validation_index selects an image
+        from images and must not be repeated. confidence is the model probability
+        for its prediction, not a guarantee that the prediction is correct.
+
+    title:
+        The text displayed above the whole grid.
+
+    columns:
+        The number of images in each row. Defaults to 4.
+
+    Returns:
+        A Matplotlib Figure. It contains the image grid, or the message
+        "No misclassified examples" if examples is empty.
+        The caller can display or save the figure.
+    """
     if examples.validation_index.duplicated().any():
         raise ValueError("Duplicate examples in gallery")
     rows=max(1,(len(examples)+columns-1)//columns)
@@ -201,93 +279,3 @@ def plot_error_gallery(images, examples, title, columns=4):
     fig.suptitle(title,fontsize=11)
     fig.subplots_adjust(left=.02,right=.98,bottom=.04,top=.80,hspace=.8,wspace=.12)
     return fig
-
-
-def investigate_saved_errors(validation_artifact, output_directory=None, max_per_digit=8, display_report=True):
-    """Generate error artifacts without model inference or training.
-
-    First errors in validation order are shown per true digit, never selected for
-    apparent difficulty. A separate confidence-sorted table covers every error.
-    Run/checkpoint, dataset and exact image/label/order fingerprints are recorded.
-    Existing output directories are read-only reports and never overwritten.
-    """
-    import hashlib,json
-    from pathlib import Path
-    from datetime import datetime,timezone
-    from uuid import uuid4
-    from scripts.dataset.digit_dataset_config import PROJECT_ROOT
-    if not isinstance(max_per_digit,int) or not 1<=max_per_digit<=8:
-        raise ValueError("max_per_digit must be an integer from 1 through 8")
-    path=Path(validation_artifact).resolve()
-    artifact=torch.load(path,map_location="cpu",weights_only=True)
-    if not Path(artifact["checkpoint_path"]).is_file():
-        raise ValueError("Referenced saved checkpoint is missing")
-    frame=pd.read_csv(PROJECT_ROOT/'data/raw/train.csv')
-    images,labels,source_indices=aligned_saved_validation(artifact,frame)
-    matrix,per_digit,predictions,errors,pairs,bins=build_error_tables(artifact['logits'],labels,source_indices)
-    if output_directory is None:
-        directory=Path(artifact['sweep_directory'])/'error_investigations'/('saved_validation_'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'_'+uuid4().hex[:8])
-    else:directory=Path(output_directory)
-    if directory.exists():
-        metadata=json.loads((directory/'summary.json').read_text())
-        if metadata['validation_artifact_sha256']!=hashlib.sha256(path.read_bytes()).hexdigest() or metadata['max_per_digit']!=max_per_digit:
-            raise ValueError("Existing report belongs to different predictions/settings")
-    else:
-        directory.mkdir(parents=True,exist_ok=False)
-        per_digit.to_csv(directory/'per_digit_metrics.csv')
-        predictions.to_csv(directory/'validation_predictions.csv',index=False)
-        pairs.to_csv(directory/'confusion_pairs.csv',index=False)
-        errors.sort_values(['confidence','validation_index'],ascending=[False,True]).to_csv(directory/'confident_errors.csv',index=False)
-        bins.to_csv(directory/'confidence_summary.csv',index=False)
-        np.savetxt(directory/'confusion_matrix.csv',matrix,fmt='%d',delimiter=',')
-        fig,ax=plt.subplots(figsize=(8,7.5))
-        ConfusionMatrixDisplay(matrix,display_labels=list(range(10))).plot(ax=ax,cmap='Blues',values_format='d',colorbar=False)
-        ax.set_title(f"Saved {artifact['model_config']['activation'].upper()} validation — {int(len(labels)-len(errors)):,}/{len(labels):,} correct")
-        fig.tight_layout();fig.savefig(directory/'confusion_matrix.png',dpi=160);plt.close(fig)
-        shown=[]
-        for digit in range(10):
-            digit_errors=errors.loc[errors.true_digit==digit]
-            examples=digit_errors.head(max_per_digit)
-            shown.extend(examples.validation_index.tolist())
-            fig=plot_error_gallery(images,examples,f"True digit {digit}: showing {len(examples)} of {len(digit_errors)} misses")
-            fig.savefig(directory/f'true_digit_{digit}_misses.png',dpi=160);plt.close(fig)
-        # Overview contains the same examples as the individual digit galleries.
-        fig,axes=plt.subplots(10,max_per_digit,figsize=(max_per_digit*1.65,17.5),squeeze=False)
-        for digit in range(10):
-            examples=errors.loc[errors.true_digit==digit].head(max_per_digit)
-            total=int((errors.true_digit==digit).sum())
-            for ax in axes[digit]:ax.axis('off')
-            for ax,(_,row) in zip(axes[digit],examples.iterrows()):
-                ax.imshow(images[int(row.validation_index),0].numpy(),cmap='gray',vmin=0,vmax=1,interpolation='nearest')
-                ax.set_title(f"{digit} → {int(row.predicted_digit)} · {row.confidence:.1%}\nrow {int(row.source_row_index)}",fontsize=8)
-            axes[digit,0].text(-.18,.5,f"True {digit}\n{len(examples)}/{total}",transform=axes[digit,0].transAxes,ha='right',va='center',fontsize=9)
-        fig.suptitle('Saved winner: first up to eight misses per true digit\nModel probabilities are not calibrated certainty; blank slots mean fewer available errors.',fontsize=12)
-        fig.tight_layout(rect=(.035,0,1,.96));fig.savefig(directory/'all_digit_misses.png',dpi=180);plt.close(fig)
-        summary={"run_id":artifact['run_id'],"checkpoint_path":artifact['checkpoint_path'],"selected_epoch":artifact['best_epoch'],
-            "selection":"Checkpoint selected by minimum validation loss within saved run",
-            "model_config":artifact["model_config"],"selected_validation_loss":artifact["history"][artifact["best_epoch"]-1]["val_loss"],
-            "validation_artifact":str(path),"validation_artifact_sha256":hashlib.sha256(path.read_bytes()).hexdigest(),
-            "checkpoint_sha256":hashlib.sha256(Path(artifact['checkpoint_path']).read_bytes()).hexdigest(),
-            "dataset_sha256":artifact['dataset_sha256'],"validation_sha256":artifact['validation_sha256'],
-            "validation_count":len(labels),"errors":len(errors),"correct":len(labels)-len(errors),"accuracy":float(predictions.correct.mean()),
-            "errors_by_true_digit":{str(d):int((errors.true_digit==d).sum()) for d in range(10)},
-            "max_per_digit":max_per_digit,"displayed_unique_errors":len(shown),"displayed_validation_indices":shown,
-            "gallery_selection":"first errors in validation order per true digit; overview repeats individual-gallery examples",
-            "source_index_convention":"zero-based train.csv data row; csv_line_number=source_row_index+2; validation_index is saved prediction order",
-            "confidence_note":"softmax probability, not calibrated certainty",
-            "wrong_at_least_90_percent":int((errors.confidence>=.9).sum()),"wrong_at_least_99_percent":int((errors.confidence>=.99).sum()),
-            "mean_error_confidence":float(errors.confidence.mean()) if len(errors) else None,
-            "median_error_confidence":float(errors.confidence.median()) if len(errors) else None,
-            "macro_f1":float(per_digit.F1.mean()),"training_or_inference_executed":False}
-        (directory/'summary.json').write_text(json.dumps(summary,indent=2,allow_nan=False)+'\n')
-    if display_report:
-        from IPython.display import display,Image,Markdown
-        display(Markdown(f"### Error investigation — {artifact['run_id']} · selected epoch {artifact['best_epoch']}"))
-        print('Saved checkpoint:',artifact['checkpoint_path'])
-        print(f'Selection: saved run, minimum validation loss; accuracy {predictions.correct.mean():.2%}.')
-        print('Confidence is model softmax probability, not calibrated certainty. Row IDs are zero-based source CSV data rows.')
-        display(Image(filename=str(directory/'confusion_matrix.png'),width=650));display(per_digit)
-        display(pairs.head(12));display(bins)
-        display(errors.sort_values(['confidence','validation_index'],ascending=[False,True]).head(12))
-        for digit in range(10):display(Image(filename=str(directory/f'true_digit_{digit}_misses.png'),width=740))
-    return directory
