@@ -1,6 +1,6 @@
 """Run or resume comparable learning-rate and activation trials for Digit Recognizer."""
 import os
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from datetime import datetime
 import hashlib
 import json
@@ -354,18 +354,32 @@ def run_managed_sweep(
     global ACTIVATIONS, ROTATION_DEGREES, AUGMENTATION_SEED, ROTATION_ANGLES
     global L2_STRENGTH, DECOUPLED_WEIGHT_DECAY
 
-    EPOCHS, TARGET_RATES = epochs, tuple(learning_rates)
-    WARMUP_FRACTION, WEIGHT_DECAY = warmup_fraction, weight_decay
-    ACTIVATIONS = tuple(activations)
-    ROTATION_DEGREES, AUGMENTATION_SEED = rotation_degrees, augmentation_seed
-    ROTATION_ANGLES = tuple(rotation_angles) if rotation_angles is not None else None
-    L2_STRENGTH, DECOUPLED_WEIGHT_DECAY = l2_strength, decoupled_weight_decay
+    experiments = PROJECT_ROOT / "data/runs/experiments"
+    experiments.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(exclusive_sweep_lock(experiments / ".managed-sweep.lock", record_pid=True))
+        except BlockingIOError as error:
+            raise SweepCommandError("A managed sweep is already running; no duplicate training started.") from error
+        EPOCHS, TARGET_RATES = epochs, tuple(learning_rates)
+        WARMUP_FRACTION, WEIGHT_DECAY = warmup_fraction, weight_decay
+        ACTIVATIONS = tuple(activations)
+        ROTATION_DEGREES, AUGMENTATION_SEED = rotation_degrees, augmentation_seed
+        ROTATION_ANGLES = tuple(rotation_angles) if rotation_angles is not None else None
+        L2_STRENGTH, DECOUPLED_WEIGHT_DECAY = l2_strength, decoupled_weight_decay
+        return _run_locked_sweep(model_name, resume_directory, experiments)
+
+
+def _run_locked_sweep(model_name, resume_directory, experiments):
+    """Validate and run while the caller holds the project-wide lock."""
+    global MODEL_NAME
+
     active = active_sweep_directories()
     if active:
         raise SweepCommandError("A managed sweep is already running; no duplicate training started: " + str(active[0]))
     if resume_directory:
         directory = resume_directory.resolve()
-        if directory.parent != (PROJECT_ROOT / "data/runs/experiments").resolve():
+        if directory.parent != experiments.resolve():
             raise ValueError("Resume directory must be an existing project experiment")
         if not (directory / "status.json").is_file():
             raise ValueError("Resume status file not found")
@@ -382,7 +396,7 @@ def run_managed_sweep(
         MODEL_NAME = prior_model
     else:
         MODEL_NAME = model_name or DEFAULT_MODEL_NAME
-        directory = PROJECT_ROOT / "data/runs/experiments" / f"bespoke_lr_sweep_{unique_run_id()}"
+        directory = experiments / f"bespoke_lr_sweep_{unique_run_id()}"
         directory.mkdir(parents=True, exist_ok=False)
     with exclusive_sweep_lock(directory / ".sweep.lock", record_pid=True):
         with (directory / "sweep.log").open("a" if resume_directory else "x", buffering=1) as log:
