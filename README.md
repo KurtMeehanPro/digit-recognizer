@@ -60,16 +60,9 @@ python -m pip install -r requirements.txt
 
 ### Run the tests
 
-After installing the dependencies, run from the repository root:
-
 ```bash
-python -m unittest discover -s tests -p 'test_digit_*.py'
+python -m unittest discover -s tests -p "test_digit_*.py"
 ```
-
-The tests use small fixtures and temporary files. You don't need Kaggle credentials,
-competition data, saved checkpoints, or a GPU. The full suite was verified on macOS.
-Native Windows execution has not been verified. This is separate from running
-the managed training sweep, which currently requires Apple MPS.
 
 ### Kaggle Authentication
 
