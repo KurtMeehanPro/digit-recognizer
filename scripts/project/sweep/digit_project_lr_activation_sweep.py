@@ -1,5 +1,4 @@
 """Run or resume comparable learning-rate and activation trials for Digit Recognizer."""
-import fcntl
 import os
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime
@@ -22,6 +21,8 @@ if __name__ == "__main__":
     from scripts.project.sweep.digit_project_sweep_cli import main
 
     raise SystemExit(main())
+
+from scripts.project.sweep.digit_project_sweep_lock import exclusive_sweep_lock
 
 import numpy as np
 import pandas as pd
@@ -328,13 +329,14 @@ def active_sweep_directories():
     """Read managed-run locks without starting or interrupting any work."""
     active = []
     for lock_path in (PROJECT_ROOT / "data/runs/experiments").glob("bespoke_lr_sweep_*/.sweep.lock"):
-        with lock_path.open("r") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                active.append(lock_path.parent)
-            else:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+        try:
+            with exclusive_sweep_lock(lock_path):
+                pass
+        except BlockingIOError:
+            active.append(lock_path.parent)
+        except FileNotFoundError:
+            # The sweep directory may have been removed during the scan.
+            continue
     return active
 
 
@@ -382,12 +384,7 @@ def run_managed_sweep(
         MODEL_NAME = model_name or DEFAULT_MODEL_NAME
         directory = PROJECT_ROOT / "data/runs/experiments" / f"bespoke_lr_sweep_{unique_run_id()}"
         directory.mkdir(parents=True, exist_ok=False)
-    with (directory / ".sweep.lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        lock.seek(0)
-        lock.truncate()
-        lock.write(str(os.getpid()))
-        lock.flush()
+    with exclusive_sweep_lock(directory / ".sweep.lock", record_pid=True):
         with (directory / "sweep.log").open("a" if resume_directory else "x", buffering=1) as log:
             with redirect_stdout(Tee(sys.stdout, log)), redirect_stderr(Tee(sys.stderr, log)):
                 print(f"Learning-rate testing results: {directory}", flush=True)
