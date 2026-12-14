@@ -17,7 +17,8 @@ data to examining which digits the trained models still get wrong.
 four submissions to see how the amount of training data and the way checkpoints
 were selected affected Kaggle accuracy.
 
-**Best submission:** The conventional bespoke CNN (run A1) scored **99.321% on Kaggle**.
+- **Original A1 (CSV submission): 99.321%**
+- **[Kaggle A1 rerun](https://www.kaggle.com/code/kurtmeehan/digit-recognizer-a1-recipe): 99.125%**
 
 ### Other testing data points
 
