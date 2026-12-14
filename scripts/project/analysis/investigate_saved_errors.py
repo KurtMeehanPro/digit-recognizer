@@ -98,7 +98,7 @@ def investigate_saved_errors(validation_output, output_directory=None, max_per_d
     path=validation_path(path).resolve()
     artifact=load_run(path)
     if not Path(artifact["checkpoint_path"]).is_file():
-        raise ValueError("Referenced saved checkpoint is missing")
+        raise FileNotFoundError("The selected run's saved checkpoint is missing.")
     frame=pd.read_csv(PROJECT_ROOT/'data/raw/train.csv')
     images,labels,source_indices=aligned_saved_validation(artifact,frame)
     matrix,per_digit,predictions,errors,pairs,bins=build_error_tables(artifact['logits'],labels,source_indices)
