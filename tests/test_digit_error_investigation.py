@@ -127,7 +127,7 @@ class ErrorInvestigationTests(unittest.TestCase):
     def test_marked_gallery_cell_compiles(self):
         root = Path(__file__).resolve().parents[1]
         source = self.gallery_source(self.read_notebook_05(root))
-        self.assertIn('20261030_143937_9823b3b6',source);self.assertIn('max_per_digit=8',source)
+        self.assertIn('max_per_digit=8', source)
         compile(source,'<saved-errors>','exec')
 
     def test_notebook_imports_report_utility_without_training(self):
@@ -137,13 +137,22 @@ class ErrorInvestigationTests(unittest.TestCase):
         # Verify the lookup still works if more cells are added after the gallery.
         notebook["cells"].append({"cell_type": "code", "source": ["pass"]})
         source = self.gallery_source(notebook)
-        import importlib
-        expected=root/'data/runs/20261030_143937_9823b3b6/output.pt'
-        with patch.object(importlib,'reload',side_effect=lambda module: module), patch.object(reports,'investigate_saved_errors',return_value=expected.parent) as investigate:
-            namespace={'project_root':root,'importlib':importlib}
-            exec(compile(source,'<saved-errors>','exec'),namespace)
-        investigate.assert_called_once_with(expected,max_per_digit=8)
-        self.assertEqual(namespace['ERROR_REPORT_DIRECTORY'],expected.parent)
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            expected = project / "best.pt"
+            other = project / "different.pt"
+            expected.touch()
+            other.touch()
+            selected = [
+                {"validation_outputs": str(other), "val_loss": 0.18, "val_accuracy": 0.99},
+                {"validation_outputs": str(expected), "val_loss": 0.14, "val_accuracy": 0.98},
+            ]
+            with patch.object(reports, "investigate_saved_errors", return_value=project) as investigate:
+                namespace = {"project_root": project, "SELECTED_RUNS": selected}
+                exec(compile(source, "<saved-errors>", "exec"), namespace)
+            investigate.assert_called_once_with(expected, max_per_digit=8)
+            self.assertEqual(namespace["ERROR_REPORT_DIRECTORY"], project)
         self.assertFalse(hasattr(m,'investigate_saved_errors'))
         self.assertFalse(hasattr(m,'aligned_saved_validation'))
 
