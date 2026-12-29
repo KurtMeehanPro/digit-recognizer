@@ -1,5 +1,6 @@
 """Provide digit classifiers and shared training/evaluation helpers."""
 # Standard imports
+from dataclasses import dataclass
 from pathlib import Path
 import math
 import random
@@ -193,20 +194,67 @@ def validate_one_epoch(model, val_loader, loss_function, device):
     return val_loss_sum, val_correct, epoch_val_logits, epoch_val_labels
 
 
-def update_best_checkpoint(model, metrics, checkpoint_path, epoch_val_logits,
-                           epoch_val_labels, best_val_loss, best_epoch,
-                           best_val_logits, best_val_labels):
-    """Save improved validation-loss weights and return the matching best-epoch data."""
-    if metrics["val_loss"] < best_val_loss:
-        best_val_loss = metrics["val_loss"]
-        best_epoch = metrics["epoch"]
-        best_val_logits = torch.cat(epoch_val_logits)
-        best_val_labels = torch.cat(epoch_val_labels)
-        torch.save(
-            {name: value.detach().cpu().clone() for name, value in model.state_dict().items()},
-            checkpoint_path,
-        )
-    return best_val_loss, best_epoch, best_val_logits, best_val_labels
+@dataclass
+class _BestCheckpoints:
+    """Track both selections for one training run without retaining model weights."""
+    loss_path: Path
+    accuracy_path: Path
+    accuracy_output_path: Path
+    loss: float = float("inf")
+    loss_epoch: int | None = None
+    loss_logits: torch.Tensor | None = None
+    loss_labels: torch.Tensor | None = None
+    accuracy_key: tuple[float, float] = (-float("inf"), -float("inf"))
+    accuracy_output: dict | None = None
+
+
+def update_best_checkpoints(model, metrics, best, epoch_val_logits, epoch_val_labels):
+    """Save each improved selection from a single snapshot of this epoch."""
+    # Strict comparisons keep the earlier epoch on an exact tie.
+    loss = metrics["val_loss"]
+    accuracy_key = (metrics["val_accuracy"], -loss)
+    improves_loss = loss < best.loss
+    improves_accuracy = accuracy_key > best.accuracy_key
+    if not (improves_loss or improves_accuracy):
+        return
+
+    weights = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
+    logits = torch.cat(epoch_val_logits)
+    labels = torch.cat(epoch_val_labels)
+
+    if improves_loss:
+        torch.save(weights, best.loss_path)
+        best.loss = loss
+        best.loss_epoch = metrics["epoch"]
+        best.loss_logits = logits
+        best.loss_labels = labels
+
+    if improves_accuracy:
+        torch.save(weights, best.accuracy_path)
+        best.accuracy_key = accuracy_key
+        best.accuracy_output = {
+            "checkpoint_path": str(best.accuracy_path.resolve()),
+            "checkpoint_selection": "highest_validation_accuracy",
+            "best_epoch": metrics["epoch"],
+            "metrics": dict(metrics),
+            "logits": logits,
+            "labels": labels,
+        }
+        torch.save(best.accuracy_output, best.accuracy_output_path)
+
+
+def _finalize_checkpoints(model, best, history, device):
+    """Complete the accuracy record and restore the loss-selected model."""
+    if best.accuracy_output is None:
+        raise RuntimeError("No validation accuracy checkpoint was selected")
+    best.accuracy_output["history"] = history
+    torch.save(best.accuracy_output, best.accuracy_output_path)
+    model.load_state_dict(torch.load(best.loss_path, map_location=device, weights_only=True))
+    model.eval()
+    print(f"Restored epoch {best.loss_epoch}: validation loss {best.loss:.4f}")
+    print(f"Best weights saved to: {best.loss_path}")
+    print(f"Highest-accuracy weights saved to: {best.accuracy_path}")
+    return model, history, best.loss_epoch, best.loss_logits, best.loss_labels
 
 
 def train_model(model, train_loader, val_loader, loss_function,
@@ -262,11 +310,7 @@ def train_model(model, train_loader, val_loader, loss_function,
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
 
     history = []
-    best_val_loss = float("inf")
-    best_epoch = None
-    best_val_logits = None
-    best_val_labels = None
-    best_accuracy_key = (-float("inf"), -float("inf"))
+    best = _BestCheckpoints(checkpoint_path, accuracy_path, accuracy_output_path)
 
     # below we will assume each loader processes every image in its dataset once per epoch.
     train_count = len(train_loader.dataset)
@@ -299,29 +343,7 @@ def train_model(model, train_loader, val_loader, loss_function,
             metrics["optimizer_steps_completed"] = epoch * len(train_loader)
         history.append(metrics)
 
-        # Save the best validation-loss weights and return the matching best-epoch data.
-        best_val_loss, best_epoch, best_val_logits, best_val_labels = update_best_checkpoint(
-            model, metrics, checkpoint_path, epoch_val_logits, epoch_val_labels,
-            best_val_loss, best_epoch, best_val_logits, best_val_labels,
-        )
-
-        # Retain a second usable model without changing loss-based selection.
-        accuracy_key = (metrics["val_accuracy"], -metrics["val_loss"])
-        if accuracy_key > best_accuracy_key:
-            best_accuracy_key = accuracy_key
-            torch.save(
-                {name: value.detach().cpu().clone() for name, value in model.state_dict().items()},
-                accuracy_path,
-            )
-            accuracy_output = {
-                "checkpoint_path": str(accuracy_path.resolve()),
-                "checkpoint_selection": "highest_validation_accuracy",
-                "best_epoch": epoch,
-                "metrics": dict(metrics),
-                "logits": torch.cat(epoch_val_logits),
-                "labels": torch.cat(epoch_val_labels),
-            }
-            torch.save(accuracy_output, accuracy_output_path)
+        update_best_checkpoints(model, metrics, best, epoch_val_logits, epoch_val_labels)
 
         print(
             f"Epoch {epoch:02d}/{epochs} | "
@@ -330,14 +352,7 @@ def train_model(model, train_loader, val_loader, loss_function,
             flush=True,
         )
 
-    accuracy_output["history"] = history
-    torch.save(accuracy_output, accuracy_output_path)
-    model.load_state_dict(torch.load(checkpoint_path, map_location=device, weights_only=True))
-    model.eval()
-    print(f"Restored epoch {best_epoch}: validation loss {best_val_loss:.4f}")
-    print(f"Best weights saved to: {checkpoint_path}")
-    print(f"Highest-accuracy weights saved to: {accuracy_path}")
-    return model, history, best_epoch, best_val_logits, best_val_labels
+    return _finalize_checkpoints(model, best, history, device)
 
 
 def plot_training_history(history_df, best_epoch, chance_reference=None):
